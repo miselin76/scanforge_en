@@ -203,11 +203,11 @@ class QuickScanActivity : AppCompatActivity() {
         bg = Handler(bgThread!!.looper)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                PreviewTransform.apply(textureView, 1280, 960, sensorOrientation)
+                PreviewTransform.apply(textureView, 1280, 960, sensorOrientation.toFloat())
                 open()
             }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                PreviewTransform.apply(textureView, 1280, 960, sensorOrientation)
+                PreviewTransform.apply(textureView, 1280, 960, sensorOrientation.toFloat())
             }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
@@ -226,7 +226,7 @@ class QuickScanActivity : AppCompatActivity() {
         }
         sensorOrientation =
             cm.getCameraCharacteristics(id).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        PreviewTransform.apply(textureView, 1280, 960, sensorOrientation)
+        PreviewTransform.apply(textureView, 1280, 960, sensorOrientation.toFloat())
         cm.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(cam: CameraDevice) {
                 camera = cam

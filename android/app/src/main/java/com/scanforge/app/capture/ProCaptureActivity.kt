@@ -158,11 +158,11 @@ class ProCaptureActivity : AppCompatActivity() {
         bgHandler = Handler(bgThread!!.looper)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                PreviewTransform.apply(textureView, previewBufferW, previewBufferH, sensorOrientation)
+                PreviewTransform.apply(textureView, previewBufferW, previewBufferH, 0f)
                 openCamera()
             }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                PreviewTransform.apply(textureView, previewBufferW, previewBufferH, sensorOrientation)
+                PreviewTransform.apply(textureView, previewBufferW, previewBufferH, 0f)
             }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
@@ -204,7 +204,7 @@ class ProCaptureActivity : AppCompatActivity() {
         imgW = size.width; imgH = size.height
         previewBufferW = imgW; previewBufferH = imgH
         sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        PreviewTransform.apply(textureView, previewBufferW, previewBufferH, sensorOrientation)
+        PreviewTransform.apply(textureView, previewBufferW, previewBufferH, 0f)
 
         // 内参：物理焦距 + 传感器宽度 -> 像素焦距（特性缺失时用约 55° FOV 兜底）
         val focalMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)

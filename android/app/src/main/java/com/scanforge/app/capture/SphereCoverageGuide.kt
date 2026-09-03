@@ -39,9 +39,12 @@ class SphereCoverageGuide(
     var stable: Boolean = false
         private set
 
-    /** 最近一次光轴的 (纬度带, 经度段) 是否是新的未覆盖格 */
-    var enteredNewCell: Boolean = false
+    /** 进新格后锁存 2.5s：期间稳定即视为可拍（解"移动进新格/停稳已离格"死锁） */
+    @Volatile var newCellLatchUntilNs: Long = 0L
         private set
+
+    val enteredNewCell: Boolean
+        get() = System.nanoTime() < newCellLatchUntilNs
 
     // ---- 覆盖统计 ----
     private val cellArea: FloatArray          // 每格球面面积权重
@@ -60,10 +63,10 @@ class SphereCoverageGuide(
 
     companion object {
         // 稳定门控阈值（rad/s 与 m/s²）：手抖检测
-        const val GYRO_STABLE_THRESHOLD = 0.08f
-        const val ACCEL_STABLE_THRESHOLD = 0.6f
-        // 覆盖完成阈值
-        const val COVERAGE_DONE = 0.85f
+        const val GYRO_STABLE_THRESHOLD = 0.15f
+        const val ACCEL_STABLE_THRESHOLD = 1.2f
+        // 覆盖完成阈值（普通绕拍不俯拍时极区不可达，阈值从宽）
+        const val COVERAGE_DONE = 0.6f
     }
 
     init {
@@ -93,13 +96,17 @@ class SphereCoverageGuide(
     fun onRotationVector(event: SensorEvent) {
         rotationSampleCount++
         SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
-        // 相机光轴 = 设备 -Z 轴在世界系下的方向：R 的第三列取负
-        val axis = normalize(floatArrayOf(-rotMatrix[8], -rotMatrix[9], -rotMatrix[10]))
+        // 相机光轴 = 设备 -Z 轴在世界系下的方向。
+        // 注意：SensorManager 的输出是 row-major 存储（非 OpenGL column-major），
+        // 第 3 列元素位于 index 2、6、10。取负即光轴。
+        val axis = normalize(floatArrayOf(-rotMatrix[2], -rotMatrix[6], -rotMatrix[10]))
         if (refAxis == null) {
             refAxis = axis.copyOf()
             markCell(axis)
         } else {
-            enteredNewCell = markCell(axis)
+            if (markCell(axis)) {
+                newCellLatchUntilNs = System.nanoTime() + 2_500_000_000L
+            }
         }
     }
 
@@ -126,8 +133,9 @@ class SphereCoverageGuide(
         val ref = refAxis ?: return false
         // 以 ref 为球面北极建立局部系：ref = up
         val up = ref
-        val east = normalize(cross(floatArrayOf(0f, 1f, 0f), up))
-        if (east == null) return false // 光轴与重力平行，退化
+        val eastRaw = cross(floatArrayOf(0f, 1f, 0f), up)
+        if (magnitude(eastRaw) < 0.1f) return false // 光轴接近竖直，本帧退化
+        val east = normalize(eastRaw)
         val north = cross(up, east)
 
         val d = axis

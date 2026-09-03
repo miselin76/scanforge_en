@@ -1,45 +1,48 @@
 package com.scanforge.app.capture
 
 import android.graphics.Matrix
-import android.graphics.RectF
 import android.view.TextureView
+import kotlin.math.max
 
 /**
- * Camera2 预览 transform：按设备 sensorOrientation 分治（不再假设全部是 90）。
- * 踩坑史（荣耀 GT Pro 实测）：
- *  - 假设 90 上官方算法 → 画面横躺（该设备非 90）
- *  - 无条件不转 + CENTER → 方向错且偏移
- *  → 正解：运行时读 SENSOR_ORIENTATION，分值处理
+ * Camera2 预览 transform：显式"旋转+缩放"构造（数学直白，告别官方 trick 的反直觉语义）。
+ *
+ * 步骤（围绕屏幕中心）：
+ *   1. postRotate(rot)                     —— 把横 buffer 内容转正
+ *   2. postScale(scale, scale)             —— scale = max(viewW/rotH, viewH/rotW)，等比放大到铺满（FILL，裁边）
+ *
+ * rot 按设备实测校准（方向不对换 270/0/180）
  */
 object PreviewTransform {
 
-    fun apply(view: TextureView, bufferW: Int, bufferH: Int, sensorOrientation: Int) {
+    fun apply(view: TextureView, bufferW: Int, bufferH: Int, rot: Float) {
         val viewW = view.width.toFloat()
         val viewH = view.height.toFloat()
         if (viewW <= 0 || viewH <= 0 || bufferW <= 0 || bufferH <= 0) return
 
-        val matrix = Matrix()
-        val viewRect = RectF(0f, 0f, viewW, viewH)
-        when (sensorOrientation) {
-            90, 270 -> {
-                // 官方 Camera2Basic 算法：宽高互换矩形 + FILL + 旋转
-                val bufferRect = RectF(0f, 0f, bufferH.toFloat(), bufferW.toFloat())
-                bufferRect.offset(
-                    viewRect.centerX() - bufferRect.centerX(),
-                    viewRect.centerY() - bufferRect.centerY(),
-                )
-                matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
-                matrix.postRotate(
-                    if (sensorOrientation == 90) 90f else 270f,
-                    viewRect.centerX(), viewRect.centerY(),
-                )
+        val cx = viewW / 2f
+        val cy = viewH / 2f
+        val m = Matrix()
+
+        when (rot) {
+            90f, 270f -> {
+                // 旋转后内容逻辑尺寸：宽高互换
+                val rotW = bufferH.toFloat()
+                val rotH = bufferW.toFloat()
+                val scale = max(viewW / rotW, viewH / rotH)
+                m.postRotate(rot, cx, cy)
+                m.postScale(scale, scale, cx, cy)
+            }
+            180f -> {
+                val scale = max(viewW / bufferW, viewH / bufferH)
+                m.postRotate(180f, cx, cy)
+                m.postScale(scale, scale, cx, cy)
             }
             else -> {
-                // sensorOrientation == 0（或非标）：内容方向已正，仅保比例居中
-                val bufferRect = RectF(0f, 0f, bufferW.toFloat(), bufferH.toFloat())
-                matrix.setRectToRect(bufferRect, viewRect, Matrix.ScaleToFit.CENTER)
+                val scale = max(viewW / bufferW, viewH / bufferH)
+                m.postScale(scale, scale, cx, cy)
             }
         }
-        view.setTransform(matrix)
+        view.setTransform(m)
     }
 }
