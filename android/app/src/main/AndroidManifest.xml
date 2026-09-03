@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature android:name="android.hardware.camera" android:required="true" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <application
+        android:label="@string/app_name"
+        android:theme="@style/Theme.ScanForge"
+        android:allowBackup="true"
+        android:icon="@android:drawable/ic_menu_camera">
+
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 精扫：绕拍 + 球面覆盖引导 + IMU 记录 -->
+        <activity android:name=".capture.ProCaptureActivity"
+            android:screenOrientation="portrait" />
+        <!-- 快扫：1~4 张照片 → 端侧生成 STL -->
+        <activity android:name=".capture.QuickScanActivity"
+            android:screenOrientation="portrait" />
+        <!-- 3D 预览 -->
+        <activity android:name=".viewer.MeshViewerActivity" />
+    </application>
+</manifest>

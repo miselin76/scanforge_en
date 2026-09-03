@@ -1,0 +1,279 @@
+package com.scanforge.app.capture
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.*
+import android.media.ImageReader
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.Surface
+import android.view.TextureView
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * 精扫采集：绕物体拍摄一圈。
+ *
+ * 数据策略（与桌面管线对齐）：
+ *  - App 端不算位姿（位姿由桌面 VGGT/可插拔模块负责）
+ *  - App 记录：图像帧 + 每帧时间戳 + 相机内参 + IMU 流 + 球面覆盖引导
+ *  - 自动拍帧：设备稳定 且 进入未覆盖的球面格 时自动保存一帧
+ *  - 结束导出 scan-package 目录：images/ + capture.json（内参/时间戳）+ imu.json
+ *
+ * 使用方式：对准物体点"开始"→ 绕物体上下左右缓慢移动 → 覆盖率到 85% 自动提示完成。
+ */
+class ProCaptureActivity : AppCompatActivity() {
+
+    private lateinit var textureView: TextureView
+    private lateinit var hud: TextView
+    private lateinit var captureDir: File
+
+    private val guide = SphereCoverageGuide()
+    private val imu = ImuRecorder(this)
+
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var imageReader: ImageReader? = null
+    private var bgThread: HandlerThread? = null
+    private var bgHandler: Handler? = null
+
+    // 相机内参（像素单位，按输出分辨率换算）
+    private var fx = 0f; private var fy = 0f
+    private var cx = 0f; private var cy = 0f
+    private var imgW = 0; private var imgH = 0
+
+    private var frameIdx = 0
+    private val frameMeta = JSONArray()
+    private var lastCaptureNs = 0L
+    private var recording = false
+
+    companion object {
+        private const val TAG = "ProCapture"
+        private const val MIN_FRAME_INTERVAL_NS = 250_000_000L // 自动拍帧最小间隔 250ms
+        private const val MAX_LONG_EDGE = 1280
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = FrameLayout(this)
+        textureView = TextureView(this)
+        root.addView(textureView)
+        hud = TextView(this).apply {
+            text = "对准物体中心，点击「开始」"
+            textSize = 16f
+            setPadding(24, 48, 24, 24)
+        }
+        root.addView(hud)
+        val btn = Button(this).apply {
+            text = "开始"
+            setOnClickListener { if (recording) finishCapture() else startCapture() }
+        }
+        root.addView(btn, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = 120 })
+        setContentView(root)
+
+        captureDir = File(getExternalFilesDir(null), "scan_${System.currentTimeMillis()}")
+        File(captureDir, "images").mkdirs()
+
+        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.CAMERA), 1)
+        }
+    }
+
+    private fun startCapture() {
+        recording = true
+        imu.start()
+        hud.text = "录制中…缓慢绕物体移动\n已覆盖 0%"
+        Toast.makeText(this, "采集开始：绕物体上下左右缓慢移动", Toast.LENGTH_LONG).show()
+    }
+
+    private fun finishCapture() {
+        recording = false
+        imu.stop()
+        imu.exportTo(File(captureDir, "imu.json"))
+
+        val meta = JSONObject().apply {
+            put("format", "scanforge-capture-v1")
+            put("frames", frameMeta)
+            put("intrinsics", JSONObject().apply {
+                put("w", imgW); put("h", imgH)
+                put("fx", fx); put("fy", fy); put("cx", cx); put("cy", cy)
+            })
+            put("note", "位姿由桌面管线 pose provider 填充（VGGT/MASt3R/自研）")
+        }
+        File(captureDir, "capture.json").writeText(meta.toString())
+        val msg = "已保存 $frameIdx 帧 → ${captureDir.absolutePath}\n" +
+            "传到电脑跑: python pipeline/pro_scan.py <该目录>"
+        hud.text = msg
+        Toast.makeText(this, "完成：$frameIdx 帧", Toast.LENGTH_LONG).show()
+        cameraDevice?.close()
+    }
+
+    // ---------------- Camera2 ----------------
+
+    override fun onResume() {
+        super.onResume()
+        bgThread = HandlerThread("cam").also { it.start() }
+        bgHandler = Handler(bgThread!!.looper)
+        textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                openCamera()
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                // 每帧 UI 刷新：引导 HUD
+                if (recording) {
+                    hud.post {
+                        hud.text = "覆盖率 ${("+" + "%.0f".format(guide.coverage * 100))}% " +
+                            "${if (guide.stable) "●稳定" else "○移动中"}  已拍 $frameIdx 帧" +
+                            if (guide.done) "\n✅ 覆盖达标，可点「结束」" else ""
+                    }
+                }
+            }
+        }
+        if (textureView.isAvailable) openCamera()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openCamera() {
+        val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val camId = cm.cameraIdList.first { id ->
+            cm.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        }
+        val chars = cm.getCameraCharacteristics(camId)
+
+        // 选 ~1280 长边的输出档
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
+        val cls = android.graphics.ImageFormat.JPEG
+        val size = map.getOutputSizes(cls)
+            .sortedBy { it.width * it.height }
+            .first { it.width.coerceAtLeast(it.height) <= MAX_LONG_EDGE }
+        imgW = size.width; imgH = size.height
+
+        // 内参：物理焦距 + 传感器宽度 -> 像素焦距
+        val focalMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)!!.first()
+        val sensorW = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)!!.width
+        val sensorH = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)!!.height
+        fx = focalMm / sensorW * imgW
+        fy = focalMm / sensorH * imgH
+        cx = imgW / 2f; cy = imgH / 2f
+
+        imageReader = ImageReader.newInstance(imgW, imgH, cls, 4).apply {
+            setOnImageAvailableListener({ r ->
+                if (!recording) { r.acquireLatestImage()?.close(); return@setOnImageAvailableListener }
+                val nowNs = System.nanoTime()
+                if (!guide.stable || !guide.enteredNewCell) {
+                    r.acquireLatestImage()?.close(); return@setOnImageAvailableListener
+                }
+                if (nowNs - lastCaptureNs < MIN_FRAME_INTERVAL_NS) {
+                    r.acquireLatestImage()?.close(); return@setOnImageAvailableListener
+                }
+                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                saveFrame(img, nowNs)
+                img.close()
+            }, bgHandler)
+        }
+
+        cm.openCamera(camId, object : CameraDevice.StateCallback() {
+            override fun onOpened(cam: CameraDevice) {
+                cameraDevice = cam
+                startPreview(cam)
+            }
+            override fun onDisconnected(cam: CameraDevice) { cam.close() }
+            override fun onError(cam: CameraDevice, e: Int) {
+                Log.e(TAG, "camera error $e"); cam.close()
+            }
+        }, bgHandler)
+    }
+
+    private fun startPreview(cam: CameraDevice) {
+        val surface = Surface(textureView.surfaceTexture)
+        val readerSurface = imageReader!!.surface
+        cam.createCaptureSession(
+            listOf(surface, readerSurface),
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    captureSession = s
+                    val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(surface)
+                        addTarget(readerSurface) // JPEG 流同步预览
+                        set(CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    }
+                    s.setRepeatingRequest(req.build(), null, bgHandler)
+                }
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    Log.e(TAG, "configure failed")
+                }
+            }, bgHandler)
+    }
+
+    private fun saveFrame(image: android.media.Image, tsNs: Long) {
+        val buffer = image.planes[0].buffer
+        val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
+        val name = "frame_%05d.jpg".format(frameIdx)
+        FileOutputStream(File(captureDir, "images/$name")).use { it.write(bytes) }
+        frameMeta.put(JSONObject().apply {
+            put("file", name)
+            put("timestamp_ns", tsNs) // 与 imu.json 同源时钟，供桌面位姿精化
+        })
+        frameIdx++
+        lastCaptureNs = tsNs
+    }
+
+    // ---------------- IMU -> 引导 ----------------
+
+    private val sensorListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            when (e.sensor.type) {
+                android.hardware.Sensor.TYPE_GAME_ROTATION_VECTOR -> guide.onRotationVector(e)
+                android.hardware.Sensor.TYPE_GYROSCOPE -> guide.onGyro(e)
+                android.hardware.Sensor.TYPE_LINEAR_ACCELERATION -> guide.onAccel(e)
+            }
+        }
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
+        listOf(
+            android.hardware.Sensor.TYPE_GAME_ROTATION_VECTOR,
+            android.hardware.Sensor.TYPE_GYROSCOPE,
+            android.hardware.Sensor.TYPE_LINEAR_ACCELERATION,
+        ).forEach { type ->
+            sm.getDefaultSensor(type)?.let {
+                sm.registerListener(sensorListener, it, 5000)
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager)
+            .unregisterListener(sensorListener)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        captureSession?.close(); captureSession = null
+        cameraDevice?.close(); cameraDevice = null
+        bgThread?.quitSafely(); bgThread = null
+    }
+}

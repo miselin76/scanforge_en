@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+checkpoints/
+*.ckpt
+*.onnx
+*.pt
+*.stl
+*.ply
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# 第三方源码目录（setup 脚本拉取）
+third_party/

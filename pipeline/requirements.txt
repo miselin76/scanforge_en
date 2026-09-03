@@ -1,0 +1,22 @@
+# 快扫（TripoSR）
+torch
+torchvision
+omegaconf==2.3.0
+Pillow==10.1.0
+einops==0.7.0
+transformers==4.35.0
+trimesh
+huggingface-hub
+imageio
+rembg
+xatlas
+moderngl
+PyMCubes
+onnxruntime
+# 精扫位姿（VGGT）
+numpy==1.26.1
+safetensors
+scipy
+opencv-python-headless
+# 网格化
+open3d
