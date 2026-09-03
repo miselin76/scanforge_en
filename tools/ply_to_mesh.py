@@ -68,6 +68,10 @@ def ply_to_mesh(ply_path, out_obj, out_glb=None,
         pcd = pcd.voxel_down_sample(voxel_size)
         print(f"  after voxel downsample @ {voxel_size}: {len(pcd.points)} pts")
 
+    # 统计离群点剔除（VGGT 位姿训练出的点云噪声更大，Poisson 需干净输入）
+    pcd, _ind = pcd.remove_statistical_outlier(nb_neighbors=20, std_ratio=2.0)
+    print(f"  after outlier removal: {len(pcd.points)} pts")
+
     pcd.estimate_normals(
         search_param=o3d.geometry.KDTreeSearchParamKNN(knn=n_normals_knn))
     pcd.orient_normals_towards_camera_location(

@@ -117,7 +117,9 @@ def main():
     model = VGGT()
     ckpt = hf_hub_download(args.model, "model.pt", local_dir="checkpoints")
     sd = torch.load(ckpt, map_location="cpu", weights_only=True)
-    _ = model.load_state_dict(sd, strict=False)
+    # assign=True 直接引用 checkpoint tensor，避免 16GB 级内存峰值
+    model.load_state_dict(sd, strict=False, assign=True)
+    del sd
     model = model.to(device).eval()
     print(f"[model] 加载耗时 {time.time()-t0:.1f}s, device={device}")
 
@@ -132,14 +134,14 @@ def main():
         [str(p) for p in imgs], target_size=518)
     images = images.to(device)
 
-    # 3. 前馈推理（一次前向，全部相机）
+    # 3. 前馈推理（一次前向，全部相机）。位姿不需要 depth head，跳过以省内存
     t1 = time.time()
     with torch.no_grad():
         images_b = images[None]
         agg_tokens, ps_idx = model.aggregator(images_b)
         pose_enc = model.camera_head(agg_tokens)[-1]
         extri, intri = pose_encoding_to_extri_intri(pose_enc, images_b.shape[-2:])
-        depth_map, depth_conf = model.depth_head(agg_tokens, images_b, ps_idx)
+        del agg_tokens, ps_idx  # 立即释放聚合器激活
     infer_s = time.time() - t1
     print(f"[infer] {len(imgs)} 张一次前向 {infer_s:.1f}s ({infer_s/len(imgs):.2f}s/张)")
 

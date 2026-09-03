@@ -69,13 +69,9 @@ def main():
         tag = f"_{i}" if len(meshes) > 1 else ""
         for fmt in args.formats:
             p = Path(f"{args.out}{tag}.{fmt}")
-            if fmt == "stl":
-                m.export(p)  # trimesh 按扩展名自动出二进制 STL
-            else:
-                m.export(p)
+            m.export(p)  # trimesh 按扩展名自动选格式（stl=二进制）
             final_paths.append(p)
-        print(f"[scanforge] {'/'.join(m.vertices.shape and [str(p) for p in final_paths[-len(args.formats):]])}"
-              f"  顶点={len(m.vertices)} 面={len(m.faces)} 水密={m.is_watertight}")
+        print(f"[scanforge] 顶点={len(m.vertices)} 面={len(m.faces)} 水密={m.is_watertight}")
 
     print(f"[scanforge] 完成，总耗时 {time.time()-t0:.1f}s")
     for p in final_paths:
