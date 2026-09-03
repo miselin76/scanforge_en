@@ -196,8 +196,13 @@ class QuickScanActivity : AppCompatActivity() {
         bgThread = HandlerThread("qcam").also { it.start() }
         bg = Handler(bgThread!!.looper)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) = open()
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                PreviewTransform.apply(textureView, 1280, 960)
+                open()
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                PreviewTransform.apply(textureView, 1280, 960)
+            }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
         }

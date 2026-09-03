@@ -57,6 +57,10 @@ class ProCaptureActivity : AppCompatActivity() {
     private var lastCaptureNs = 0L
     private var recording = false
 
+    // 预览 buffer 尺寸（openCamera 时更新；transform 用）
+    private var previewBufferW = 1280
+    private var previewBufferH = 960
+
     companion object {
         private const val TAG = "ProCapture"
         private const val MIN_FRAME_INTERVAL_NS = 250_000_000L // 自动拍帧最小间隔 250ms
@@ -131,15 +135,18 @@ class ProCaptureActivity : AppCompatActivity() {
         bgHandler = Handler(bgThread!!.looper)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                PreviewTransform.apply(textureView, previewBufferW, previewBufferH)
                 openCamera()
             }
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                PreviewTransform.apply(textureView, previewBufferW, previewBufferH)
+            }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
                 // 每帧 UI 刷新：引导 HUD
                 if (recording) {
                     hud.post {
-                        hud.text = "覆盖率 ${("+" + "%.0f".format(guide.coverage * 100))}% " +
+                        hud.text = "覆盖率 ${("%.0f".format(guide.coverage * 100))}% " +
                             "${if (guide.stable) "●稳定" else "○移动中"}  已拍 $frameIdx 帧" +
                             if (guide.done) "\n✅ 覆盖达标，可点「结束」" else ""
                     }
@@ -165,6 +172,8 @@ class ProCaptureActivity : AppCompatActivity() {
             .sortedBy { it.width * it.height }
             .first { it.width.coerceAtLeast(it.height) <= MAX_LONG_EDGE }
         imgW = size.width; imgH = size.height
+        previewBufferW = imgW; previewBufferH = imgH
+        PreviewTransform.apply(textureView, previewBufferW, previewBufferH)
 
         // 内参：物理焦距 + 传感器宽度 -> 像素焦距
         val focalMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)!!.first()
