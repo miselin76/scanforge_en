@@ -46,10 +46,10 @@ class QuickScanActivity : AppCompatActivity() {
 
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
-    private var reader: ImageReader? = null
     private var bg: Handler? = null
     private var bgThread: HandlerThread? = null
     @Volatile private var opened = false
+    private var sensorOrientation = 90
 
     private var shotCount = 0
     @Volatile private var pendingShot = false
@@ -78,7 +78,7 @@ class QuickScanActivity : AppCompatActivity() {
         root.addView(hud)
         val btn = Button(this).apply {
             text = "拍照"
-            setOnClickListener { pendingShot = true }
+            setOnClickListener { takeShotFromPreview() }
         }
         root.addView(btn, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -93,35 +93,41 @@ class QuickScanActivity : AppCompatActivity() {
         }
     }
 
-    /** drain 线程里真正落盘 */
-    private fun consumeImage(img: android.media.Image) {
+    /**
+     * 从预览直接抓图（TextureView.getBitmap）：
+     * 1) 绕开荣耀 JPEG 流不回调的 OEM 行为；2) 抓到的即屏幕所见（方向天然正确）。
+     * 必须在 UI 线程调用。
+     */
+    private fun takeShotFromPreview() {
         if (shotCount >= MAX_SHOTS) {
-            runOnUiThread {
-                Toast.makeText(this, "最多 $MAX_SHOTS 张，点「生成模型」", Toast.LENGTH_SHORT).show()
-            }
+            Toast.makeText(this, "最多 $MAX_SHOTS 张，点「生成模型」", Toast.LENGTH_SHORT).show()
             return
         }
-        val buf = img.planes[0].buffer
-        val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+        val bmp: Bitmap = try { textureView.bitmap } catch (e: Exception) {
+            Toast.makeText(this, "预览未就绪: ${e.message}", Toast.LENGTH_SHORT).show(); return
+        } ?: run { Toast.makeText(this, "预览未就绪", Toast.LENGTH_SHORT).show(); return }
         val f = File(outDir, "shot_%02d.jpg".format(shotCount))
-        FileOutputStream(f).use { it.write(bytes) }
-        shots.add(f)
-        shotCount++
-        runOnUiThread {
-            hud.text = "✅ 已拍 $shotCount/$MAX_SHOTS 张 → ${f.name}\n" +
-                "可换角度继续拍，或点「生成模型」"
-            if (shotCount == 1 && genButton == null) {
-                genButton = Button(this).apply {
-                    text = "⬇ 生成模型"
-                    setOnClickListener { generate() }
+        Thread {
+            FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            bmp.recycle()
+            runOnUiThread {
+                shots.add(f)
+                shotCount++
+                hud.text = "✅ 已拍 $shotCount/$MAX_SHOTS 张 → ${f.name}\n" +
+                    "可换角度继续拍，或点「生成模型」"
+                if (shotCount == 1 && genButton == null) {
+                    genButton = Button(this).apply {
+                        text = "⬇ 生成模型"
+                        setOnClickListener { generate() }
+                    }
+                    rootView?.addView(genButton, FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    ).apply { bottomMargin = 40 })
                 }
-                rootView?.addView(genButton, FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                ).apply { bottomMargin = 40 })
             }
-        }
+        }.start()
     }
 
     private fun generate() {
@@ -197,11 +203,11 @@ class QuickScanActivity : AppCompatActivity() {
         bg = Handler(bgThread!!.looper)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                PreviewTransform.apply(textureView, 1280, 960)
+                PreviewTransform.apply(textureView, 1280, 960, sensorOrientation)
                 open()
             }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                PreviewTransform.apply(textureView, 1280, 960)
+                PreviewTransform.apply(textureView, 1280, 960, sensorOrientation)
             }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
@@ -218,29 +224,19 @@ class QuickScanActivity : AppCompatActivity() {
             cm.getCameraCharacteristics(it)
                 .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
         }
-        reader = ImageReader.newInstance(1280, 960, android.graphics.ImageFormat.JPEG, 3).apply {
-            // 核心：无条件 drain；仅在 pendingShot 时落盘
-            setOnImageAvailableListener({ r ->
-                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                if (pendingShot && sessionReady) {
-                    pendingShot = false
-                    try { consumeImage(img) } finally { img.close() }
-                } else {
-                    img.close() // drain，防背压挂死管线
-                }
-            }, bg)
-        }
+        sensorOrientation =
+            cm.getCameraCharacteristics(id).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        PreviewTransform.apply(textureView, 1280, 960, sensorOrientation)
         cm.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(cam: CameraDevice) {
                 camera = cam
                 val surface = Surface(textureView.surfaceTexture)
-                cam.createCaptureSession(listOf(surface, reader!!.surface),
+                cam.createCaptureSession(listOf(surface),
                     object : CameraCaptureSession.StateCallback() {
                         override fun onConfigured(s: CameraCaptureSession) {
                             session = s
                             val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                 addTarget(surface)
-                                addTarget(reader!!.surface)
                                 set(CaptureRequest.CONTROL_AF_MODE,
                                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                             }
@@ -263,7 +259,6 @@ class QuickScanActivity : AppCompatActivity() {
         opened = false
         session?.close(); session = null
         camera?.close(); camera = null
-        reader?.close(); reader = null
         bgThread?.quitSafely(); bgThread = null
     }
 }

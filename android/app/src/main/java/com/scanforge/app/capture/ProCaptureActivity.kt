@@ -46,7 +46,6 @@ class ProCaptureActivity : AppCompatActivity() {
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
-    private var imageReader: ImageReader? = null
     private var bgThread: HandlerThread? = null
     private var bgHandler: Handler? = null
 
@@ -59,10 +58,14 @@ class ProCaptureActivity : AppCompatActivity() {
     private val frameMeta = JSONArray()
     private var lastCaptureNs = 0L
     private var recording = false
+    @Volatile private var manualPending = false
+    private var manualBtn: Button? = null
+    private var mainBtn: Button? = null
 
     // 预览 buffer 尺寸（openCamera 时更新；transform 用）
     private var previewBufferW = 1280
     private var previewBufferH = 960
+    private var sensorOrientation = 90
 
     companion object {
         private const val TAG = "ProCapture"
@@ -85,11 +88,23 @@ class ProCaptureActivity : AppCompatActivity() {
             text = "开始"
             setOnClickListener { if (recording) finishCapture() else startCapture() }
         }
+        mainBtn = btn
         root.addView(btn, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = 120 })
+        ).apply { bottomMargin = 160 })
+        // 手动拍帧（保底：自动引导失效时手动采集）
+        manualBtn = Button(this).apply {
+            text = "📸 手动拍"
+            visibility = android.view.View.GONE
+            setOnClickListener { manualPending = true }
+        }
+        root.addView(manualBtn, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = 60 })
         setContentView(root)
 
         captureDir = File(getExternalFilesDir(null), "scan_${System.currentTimeMillis()}")
@@ -104,8 +119,13 @@ class ProCaptureActivity : AppCompatActivity() {
     private fun startCapture() {
         recording = true
         imu.start()
-        hud.text = "录制中…缓慢绕物体移动\n已覆盖 0%"
-        Toast.makeText(this, "采集开始：绕物体上下左右缓慢移动", Toast.LENGTH_LONG).show()
+        manualBtn?.visibility = android.view.View.VISIBLE
+        mainBtn?.text = "结束"
+        hud.text = "① 保持手机稳定 1 秒（稳定才自动拍）\n" +
+            "② 缓慢绕物体移动，每换一个新角度自动拍一张\n" +
+            "③ 自动没反应时点「📸 手动拍」\n" +
+            "覆盖率 0% | 已拍 0 帧"
+        Toast.makeText(this, "采集开始：缓慢绕物体一圈，可随时手动拍", Toast.LENGTH_LONG).show()
     }
 
     private fun finishCapture() {
@@ -138,20 +158,24 @@ class ProCaptureActivity : AppCompatActivity() {
         bgHandler = Handler(bgThread!!.looper)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                PreviewTransform.apply(textureView, previewBufferW, previewBufferH)
+                PreviewTransform.apply(textureView, previewBufferW, previewBufferH, sensorOrientation)
                 openCamera()
             }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                PreviewTransform.apply(textureView, previewBufferW, previewBufferH)
+                PreviewTransform.apply(textureView, previewBufferW, previewBufferH, sensorOrientation)
             }
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                // 每帧 UI 刷新：引导 HUD
+                // 每帧 UI 刷新：引导 HUD（含传感器诊断）
                 if (recording) {
                     hud.post {
-                        hud.text = "覆盖率 ${("%.0f".format(guide.coverage * 100))}% " +
-                            "${if (guide.stable) "●稳定" else "○移动中"}  已拍 $frameIdx 帧" +
-                            if (guide.done) "\n✅ 覆盖达标，可点「结束」" else ""
+                        val sensorOk = guide.rotationSampleCount > 10
+                        hud.text =
+                            "覆盖率 ${("%.0f".format(guide.coverage * 100))}% | 已拍 $frameIdx 帧 | " +
+                            (if (guide.stable) "●稳定" else "○移动中") + "\n" +
+                            "朝向传感器: " + (if (sensorOk) "✅(${guide.rotationSampleCount})" else "❌无数据，请用手动拍") +
+            " | sensorOrientation=$sensorOrientation\n" +
+                            (if (guide.done) "✅ 覆盖达标，可点「结束」" else "继续绕物体移动，或点「📸 手动拍」")
                     }
                 }
             }
@@ -179,7 +203,8 @@ class ProCaptureActivity : AppCompatActivity() {
             ?: android.util.Size(1280, 960)
         imgW = size.width; imgH = size.height
         previewBufferW = imgW; previewBufferH = imgH
-        PreviewTransform.apply(textureView, previewBufferW, previewBufferH)
+        sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        PreviewTransform.apply(textureView, previewBufferW, previewBufferH, sensorOrientation)
 
         // 内参：物理焦距 + 传感器宽度 -> 像素焦距（特性缺失时用约 55° FOV 兜底）
         val focalMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
@@ -191,21 +216,6 @@ class ProCaptureActivity : AppCompatActivity() {
         fy = focalMm / sensorH * imgH
         cx = imgW / 2f; cy = imgH / 2f
 
-        imageReader = ImageReader.newInstance(imgW, imgH, cls, 4).apply {
-            setOnImageAvailableListener({ r ->
-                if (!recording) { r.acquireLatestImage()?.close(); return@setOnImageAvailableListener }
-                val nowNs = System.nanoTime()
-                if (!guide.stable || !guide.enteredNewCell) {
-                    r.acquireLatestImage()?.close(); return@setOnImageAvailableListener
-                }
-                if (nowNs - lastCaptureNs < MIN_FRAME_INTERVAL_NS) {
-                    r.acquireLatestImage()?.close(); return@setOnImageAvailableListener
-                }
-                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                saveFrame(img, nowNs)
-                img.close()
-            }, bgHandler)
-        }
 
         cm.openCamera(camId, object : CameraDevice.StateCallback() {
             override fun onOpened(cam: CameraDevice) {
@@ -221,15 +231,13 @@ class ProCaptureActivity : AppCompatActivity() {
 
     private fun startPreview(cam: CameraDevice) {
         val surface = Surface(textureView.surfaceTexture)
-        val readerSurface = imageReader!!.surface
         cam.createCaptureSession(
-            listOf(surface, readerSurface),
+            listOf(surface),
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
                     captureSession = s
                     val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(surface)
-                        addTarget(readerSurface) // JPEG 流同步预览
                         set(CaptureRequest.CONTROL_AF_MODE,
                             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                     }
@@ -241,17 +249,22 @@ class ProCaptureActivity : AppCompatActivity() {
             }, bgHandler)
     }
 
-    private fun saveFrame(image: android.media.Image, tsNs: Long) {
-        val buffer = image.planes[0].buffer
-        val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
+    /** 保存预览抓图（所见即所得，无需旋转处理） */
+    private fun saveBitmap(bmp: android.graphics.Bitmap, tsNs: Long) {
         val name = "frame_%05d.jpg".format(frameIdx)
-        FileOutputStream(File(captureDir, "images/$name")).use { it.write(bytes) }
+        FileOutputStream(File(captureDir, "images/$name")).use {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it)
+        }
+        bmp.recycle()
         frameMeta.put(JSONObject().apply {
             put("file", name)
             put("timestamp_ns", tsNs) // 与 imu.json 同源时钟，供桌面位姿精化
         })
         frameIdx++
         lastCaptureNs = tsNs
+        runOnUiThread {
+            Toast.makeText(this, "📸 已拍 $frameIdx", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ---------------- IMU -> 引导 ----------------

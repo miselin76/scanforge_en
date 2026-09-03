@@ -31,6 +31,10 @@ class SphereCoverageGuide(
     var coverage: Float = 0f
         private set
 
+    /** 朝向传感器回调计数（诊断用：一直为 0 = 传感器没数据） */
+    var rotationSampleCount: Int = 0
+        private set
+
     /** 稳定状态：设备足够静止，可以拍照 */
     var stable: Boolean = false
         private set
@@ -87,6 +91,7 @@ class SphereCoverageGuide(
      * @param calibrated 是否已做过第一帧对准（refAxis 已设置）
      */
     fun onRotationVector(event: SensorEvent) {
+        rotationSampleCount++
         SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
         // 相机光轴 = 设备 -Z 轴在世界系下的方向：R 的第三列取负
         val axis = normalize(floatArrayOf(-rotMatrix[8], -rotMatrix[9], -rotMatrix[10]))
