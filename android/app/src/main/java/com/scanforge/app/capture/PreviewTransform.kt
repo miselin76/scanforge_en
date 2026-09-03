@@ -13,24 +13,22 @@ object PreviewTransform {
 
     /**
      * @param view 预览 TextureView
-     * @param bufferW 相机输出宽（如 1280，横 sensor 原始宽）
+     * @param bufferW 相机输出宽（如 1280）
      * @param bufferH 相机输出高（如 960）
-     * 逻辑：把 buffer 矩形旋转 90° 后 FILL 到 view 矩形（Camera2Basic 官方算法简化版）。
+     *
+     * 真机实测（荣耀 GT Pro / Android 16）：预览 SurfaceTexture 的内容方向
+     * 已经与屏幕一致，额外旋转会导致画面横转 90°——因此只做"保比例居中"
+     * 修正拉伸变形，不再 postRotate。
      */
-    fun apply(view: TextureView, bufferW: Int, bufferH: Int, rotationDeg: Int = 90) {
+    fun apply(view: TextureView, bufferW: Int, bufferH: Int) {
         val viewW = view.width.toFloat()
         val viewH = view.height.toFloat()
-        if (viewW <= 0 || viewH <= 0) return
+        if (viewW <= 0 || viewH <= 0 || bufferW <= 0 || bufferH <= 0) return
 
         val matrix = Matrix()
         val viewRect = RectF(0f, 0f, viewW, viewH)
-        // 旋转后的逻辑 buffer：宽高互换
-        val bufferRect = RectF(0f, 0f, bufferH.toFloat(), bufferW.toFloat())
-        val cx = viewRect.centerX()
-        val cy = viewRect.centerY()
-        bufferRect.offset(cx - bufferRect.centerX(), cy - bufferRect.centerY())
-        matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.CENTER) // 保比例，居中
-        matrix.postRotate(rotationDeg.toFloat(), cx, cy)
+        val bufferRect = RectF(0f, 0f, bufferW.toFloat(), bufferH.toFloat())
+        matrix.setRectToRect(bufferRect, viewRect, Matrix.ScaleToFit.CENTER) // 保比例，居中（可能留黑边）
         view.setTransform(matrix)
     }
 }

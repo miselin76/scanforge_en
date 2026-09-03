@@ -22,7 +22,10 @@ import java.util.concurrent.ConcurrentLinkedQueue
  */
 class ImuRecorder(context: Context) : SensorEventListener {
 
-    private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    // applicationContext 的 getSystemService 在 Activity onCreate 之前也可用
+    // （Activity 实例字段初始化阶段传 this 进来时，Activity.getSystemService 尚未就绪会直接崩）
+    private val sm = context.applicationContext
+        .getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val samples = ConcurrentLinkedQueue<Sample>()
     private var recording = false
 

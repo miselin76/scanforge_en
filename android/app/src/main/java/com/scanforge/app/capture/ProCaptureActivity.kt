@@ -39,7 +39,10 @@ class ProCaptureActivity : AppCompatActivity() {
     private lateinit var captureDir: File
 
     private val guide = SphereCoverageGuide()
-    private val imu = ImuRecorder(this)
+    // by lazy：Activity 构造阶段（字段初始化）不能触碰任何 Context API
+    // （getSystemService/getApplicationContext 均未就绪，直接崩）。
+    // 首次访问发生在 startCapture()（onCreate 之后），安全。
+    private val imu by lazy { ImuRecorder(this) }
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
@@ -165,20 +168,25 @@ class ProCaptureActivity : AppCompatActivity() {
         }
         val chars = cm.getCameraCharacteristics(camId)
 
-        // 选 ~1280 长边的输出档
-        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
+        // 选 ~1280 长边的输出档；无匹配（如荣耀高像素 sensor 档全>1280）则取最小档兜底
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?: run { hud.text = "❌ 相机配置不可用"; return }
         val cls = android.graphics.ImageFormat.JPEG
-        val size = map.getOutputSizes(cls)
-            .sortedBy { it.width * it.height }
-            .first { it.width.coerceAtLeast(it.height) <= MAX_LONG_EDGE }
+        val sizes = map.getOutputSizes(cls) ?: emptyArray()
+        val size = sizes.sortedBy { it.width * it.height }
+            .firstOrNull { it.width.coerceAtLeast(it.height) <= MAX_LONG_EDGE }
+            ?: sizes.minByOrNull { it.width * it.height }
+            ?: android.util.Size(1280, 960)
         imgW = size.width; imgH = size.height
         previewBufferW = imgW; previewBufferH = imgH
         PreviewTransform.apply(textureView, previewBufferW, previewBufferH)
 
-        // 内参：物理焦距 + 传感器宽度 -> 像素焦距
-        val focalMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)!!.first()
-        val sensorW = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)!!.width
-        val sensorH = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)!!.height
+        // 内参：物理焦距 + 传感器宽度 -> 像素焦距（特性缺失时用约 55° FOV 兜底）
+        val focalMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.firstOrNull() ?: 4.3f
+        val physSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val sensorW = physSize?.width ?: (focalMm * imgW / (2f * 0.52f * imgH).coerceAtLeast(1f))
+        val sensorH = physSize?.height ?: (sensorW * imgH / imgW)
         fx = focalMm / sensorW * imgW
         fy = focalMm / sensorH * imgH
         cx = imgW / 2f; cy = imgH / 2f

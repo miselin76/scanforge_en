@@ -20,10 +20,10 @@
         </activity>
 
         <!-- 精扫：绕拍 + 球面覆盖引导 + IMU 记录 -->
-        <activity android:name=".capture.ProCaptureActivity"
+        <activity android:name=".capture.ProCaptureActivity" android:exported="true"
             android:screenOrientation="portrait" />
         <!-- 快扫：1~4 张照片 → 端侧生成 STL -->
-        <activity android:name=".capture.QuickScanActivity"
+        <activity android:name=".capture.QuickScanActivity" android:exported="true"
             android:screenOrientation="portrait" />
         <!-- 3D 预览 -->
         <activity android:name=".viewer.MeshViewerActivity" />
