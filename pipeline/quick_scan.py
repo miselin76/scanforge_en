@@ -52,8 +52,9 @@ def main():
     print(f"[scanforge] 快扫：{len(imgs)} 张图，TripoSR @ {device}")
 
     t0 = time.time()
-    cmd = [sys.executable, str(tsr / "run.py"), *[str(p) for p in imgs],
-           "--device", device, "--output-dir", str(out_dir)]
+    cmd = [sys.executable, str(tsr / "run.py"),
+           *[str(p.resolve()) for p in imgs],  # 绝对路径：run.py 在 TripoSR 目录下执行
+           "--device", device, "--output-dir", str(out_dir.resolve())]
     subprocess.run(cmd, check=True, cwd=tsr)
 
     # run.py 输出 output/<i>/mesh.obj

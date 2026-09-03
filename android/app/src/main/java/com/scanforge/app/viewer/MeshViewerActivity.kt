@@ -5,6 +5,7 @@ import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.MotionEvent
 import androidx.appcompat.app.AppCompatActivity
+import android.widget.TextView
 import com.scanforge.app.export.MeshExporter
 import java.io.File
 import java.nio.ByteBuffer
@@ -27,12 +28,28 @@ class MeshViewerActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         mesh = loadLatestMesh()
+        if (mesh == null) {
+            // 空状态：明确提示而不是黑屏
+            val tv = TextView(this).apply {
+                text = "暂无可查看的模型 🤷\n\n" +
+                    "生成方式：\n" +
+                    "· 主页 → 快扫：拍 1~4 张 → 生成模型\n" +
+                    "  （需端侧 ONNX 模型，见 README 部署节）\n" +
+                    "· 主页 → 精扫：绕拍一圈 → 传 Mac 跑桌面管线\n" +
+                    "· 或把 .obj/.stl 拷到 App filesDir\n\n" +
+                    "桌面管线：python pipeline/quick_scan.py"
+                textSize = 16f
+                setPadding(48, 96, 48, 48)
+            }
+            setContentView(tv)
+            return
+        }
         glView = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2)
             setRenderer(Renderer())
         }
         setContentView(glView)
-        title = mesh?.let { "顶点 ${it.vertices.size / 3} / 面 ${it.faceCount}" } ?: "无模型"
+        title = "顶点 ${mesh!!.vertices.size / 3} / 面 ${mesh!!.faceCount}"
     }
 
     /** 找最近目录里的 quick.stl（二进制）或 quick.obj 解析 */

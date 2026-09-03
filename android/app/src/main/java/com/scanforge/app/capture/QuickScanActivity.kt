@@ -32,9 +32,11 @@ import java.io.FileOutputStream
 /**
  * 快扫：拍 1~4 张 → 端侧 TripoSR ONNX → STL/OBJ。
  *
- * 两条路径：
- *  A. 端侧推理（模型已放置 filesDir/models/）→ 秒级出 STL，一键完成
- *  B. 模型未就位 → 图像保存 + 提示传桌面 pipeline/quick_scan.py（效果同源）
+ * 相机实现要点（真机踩坑记录）：
+ *  1. JPEG 流必须持续 drain（acquireLatestImage + close），否则 ImageReader
+ *     buffer 塞满会背压挂起整条 capture pipeline —— 预览黑屏/冻住的根因。
+ *     拍照改为 pendingShot 标志：点击置位，drain 循环里消费一帧后复位。
+ *  2. openCamera 防重入（onResume/onSurfaceTextureAvailable 双入口）。
  */
 class QuickScanActivity : AppCompatActivity() {
 
@@ -47,10 +49,15 @@ class QuickScanActivity : AppCompatActivity() {
     private var reader: ImageReader? = null
     private var bg: Handler? = null
     private var bgThread: HandlerThread? = null
+    @Volatile private var opened = false
 
     private var shotCount = 0
+    @Volatile private var pendingShot = false
+    @Volatile private var sessionReady = false
     private val shots = mutableListOf<File>()
     private val engine by lazy { TripoSrOnnxEngine(this) }
+    private var rootView: FrameLayout? = null
+    private var genButton: Button? = null
 
     companion object { private const val MAX_SHOTS = 4 }
 
@@ -64,14 +71,14 @@ class QuickScanActivity : AppCompatActivity() {
         textureView = TextureView(this)
         root.addView(textureView)
         hud = TextView(this).apply {
-            text = if (engine.available) "⚡ 端侧模式：拍 ${1}~$MAX_SHOTS 张，秒出 STL"
-                   else "拍 1~$MAX_SHOTS 张（模型未就位，将导出到桌面管线）"
+            text = if (engine.available) "⚡ 端侧模式：拍 1~$MAX_SHOTS 张，秒出 STL"
+                   else "拍 1~$MAX_SHOTS 张（端侧模型未部署，拍摄后走桌面管线）"
             textSize = 16f; setPadding(24, 48, 24, 24)
         }
         root.addView(hud)
         val btn = Button(this).apply {
             text = "拍照"
-            setOnClickListener { takeShot() }
+            setOnClickListener { pendingShot = true }
         }
         root.addView(btn, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -86,63 +93,67 @@ class QuickScanActivity : AppCompatActivity() {
         }
     }
 
-    private var genButton: Button? = null
-
-    private fun takeShot() {
-        val r = reader ?: return
-        val img = r.acquireLatestImage() ?: run {
-            Toast.makeText(this, "相机未就绪", Toast.LENGTH_SHORT).show(); return
+    /** drain 线程里真正落盘 */
+    private fun consumeImage(img: android.media.Image) {
+        if (shotCount >= MAX_SHOTS) {
+            runOnUiThread {
+                Toast.makeText(this, "最多 $MAX_SHOTS 张，点「生成模型」", Toast.LENGTH_SHORT).show()
+            }
+            return
         }
         val buf = img.planes[0].buffer
         val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
-        img.close()
-        if (shotCount >= MAX_SHOTS) {
-            Toast.makeText(this, "最多 $MAX_SHOTS 张，正在处理…", Toast.LENGTH_SHORT).show(); return
-        }
         val f = File(outDir, "shot_%02d.jpg".format(shotCount))
         FileOutputStream(f).use { it.write(bytes) }
         shots.add(f)
         shotCount++
-        hud.text = "已拍 $shotCount/$MAX_SHOTS 张。可继续换角度拍，或点「生成模型」"
-
-        // 第一次拍照后出现生成按钮
-        if (shotCount == 1 && genButton == null) {
-            genButton = Button(this).apply {
-                text = "⬇ 生成模型"
-                setOnClickListener { generate() }
+        runOnUiThread {
+            hud.text = "✅ 已拍 $shotCount/$MAX_SHOTS 张 → ${f.name}\n" +
+                "可换角度继续拍，或点「生成模型」"
+            if (shotCount == 1 && genButton == null) {
+                genButton = Button(this).apply {
+                    text = "⬇ 生成模型"
+                    setOnClickListener { generate() }
+                }
+                rootView?.addView(genButton, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                ).apply { bottomMargin = 40 })
             }
-            rootView?.addView(genButton, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply { bottomMargin = 40 })
         }
     }
 
-    private var rootView: FrameLayout? = null
-
     private fun generate() {
-        hud.text = "处理中…（端侧约几秒 / 或导出桌面）"
+        if (shots.isEmpty()) {
+            Toast.makeText(this, "还没拍照", Toast.LENGTH_SHORT).show(); return
+        }
+        hud.text = "处理中…"
         lifecycleScope.launch {
             if (engine.available) {
                 try {
                     val mesh = withContext(Dispatchers.Default) {
-                        val input = preprocess(shots.first())
-                        engine.infer(input)
+                        engine.infer(preprocess(shots.first()))
                     }
                     val m = MeshExporter.Mesh(mesh.vertices, mesh.faces)
                     withContext(Dispatchers.IO) {
                         MeshExporter.writeStl(m, File(outDir, "quick.stl"))
                         MeshExporter.writeObj(m, File(outDir, "quick.obj"))
                     }
-                    hud.text = "✅ 完成: ${outDir}/quick.stl\n(${m.faceCount} 三角面)"
+                    val msg = "✅ 生成完成\n${outDir}/quick.stl\n(${m.faceCount} 三角面)\n可在主页点「查看 3D 模型」"
+                    hud.text = msg
+                    Toast.makeText(this@QuickScanActivity, "生成完成 🎉", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
-                    hud.text = "推理失败: ${e.message}\n已保留图像，可走桌面管线"
+                    hud.text = "推理失败: ${e.message}\n图像已保留，可走桌面管线"
+                    Toast.makeText(this@QuickScanActivity, "推理失败: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             } else {
-                hud.text = "图像已保存 ${shots.size} 张 → ${outDir.absolutePath}\n" +
-                    "桌面运行: python pipeline/quick_scan.py <目录> --out model.stl"
-                Toast.makeText(this@QuickScanActivity, "已导出，见桌面管线说明", Toast.LENGTH_LONG).show()
+                val msg = "📸 ${shots.size} 张已保存：\n${outDir.absolutePath}\n\n" +
+                    "端侧模型未部署（roadmap），传 Mac 后运行：\n" +
+                    "python pipeline/quick_scan.py <目录> --out model\n" +
+                    "（实测 25s 出水密 STL）"
+                hud.text = msg
+                Toast.makeText(this@QuickScanActivity, "已保存 ${shots.size} 张，见屏幕说明", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -181,6 +192,7 @@ class QuickScanActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        opened = false
         bgThread = HandlerThread("qcam").also { it.start() }
         bg = Handler(bgThread!!.looper)
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -194,12 +206,25 @@ class QuickScanActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun open() {
+        if (opened) return
+        opened = true
         val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val id = cm.cameraIdList.first {
             cm.getCameraCharacteristics(it)
                 .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
         }
-        reader = ImageReader.newInstance(1280, 960, android.graphics.ImageFormat.JPEG, 4)
+        reader = ImageReader.newInstance(1280, 960, android.graphics.ImageFormat.JPEG, 3).apply {
+            // 核心：无条件 drain；仅在 pendingShot 时落盘
+            setOnImageAvailableListener({ r ->
+                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                if (pendingShot && sessionReady) {
+                    pendingShot = false
+                    try { consumeImage(img) } finally { img.close() }
+                } else {
+                    img.close() // drain，防背压挂死管线
+                }
+            }, bg)
+        }
         cm.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(cam: CameraDevice) {
                 camera = cam
@@ -210,12 +235,16 @@ class QuickScanActivity : AppCompatActivity() {
                             session = s
                             val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                 addTarget(surface)
+                                addTarget(reader!!.surface)
                                 set(CaptureRequest.CONTROL_AF_MODE,
                                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
                             }
                             s.setRepeatingRequest(req.build(), null, bg)
+                            sessionReady = true
                         }
-                        override fun onConfigureFailed(s: CameraCaptureSession) {}
+                        override fun onConfigureFailed(s: CameraCaptureSession) {
+                            runOnUiThread { hud.text = "❌ 相机会话配置失败" }
+                        }
                     }, bg)
             }
             override fun onDisconnected(cam: CameraDevice) = cam.close()
@@ -225,8 +254,11 @@ class QuickScanActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        sessionReady = false
+        opened = false
         session?.close(); session = null
         camera?.close(); camera = null
+        reader?.close(); reader = null
         bgThread?.quitSafely(); bgThread = null
     }
 }
