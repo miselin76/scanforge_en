@@ -217,6 +217,11 @@ class QuickScanActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun open() {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            runOnUiThread { hud.text = "需要相机权限才能扫描" }
+            return
+        }
         if (opened) return
         opened = true
         val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager

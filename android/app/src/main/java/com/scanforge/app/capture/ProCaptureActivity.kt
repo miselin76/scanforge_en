@@ -177,6 +177,20 @@ class ProCaptureActivity : AppCompatActivity() {
             " | sensorOrientation=$sensorOrientation\n" +
                             (if (guide.done) "✅ 覆盖达标，可点「结束」" else "继续绕物体移动，或点「📸 手动拍」")
                     }
+                    // 拍帧决策（预览帧回调，UI 线程）：手动请求或（稳定+新覆盖格锁存）
+                    val nowNs = System.nanoTime()
+                    val want = manualPending || (guide.stable && guide.enteredNewCell)
+                    if (want && nowNs - lastCaptureNs >= MIN_FRAME_INTERVAL_NS) {
+                        val bmp = textureView.bitmap
+                        if (bmp != null) {
+                            manualPending = false
+                            lastCaptureNs = nowNs
+                            Thread { saveBitmap(bmp, nowNs) }.start()
+                        } else {
+                            manualPending = false
+                            hud.text = "⚠️ 预览帧抓取失败（无头模拟器常见）\n已拍 $frameIdx 帧，可点「结束」"
+                        }
+                    }
                 }
             }
         }
@@ -185,6 +199,11 @@ class ProCaptureActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun openCamera() {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            runOnUiThread { hud.text = "需要相机权限才能扫描" }
+            return
+        }
         val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val camId = cm.cameraIdList.first { id ->
             cm.getCameraCharacteristics(id)
