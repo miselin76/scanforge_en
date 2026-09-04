@@ -42,16 +42,36 @@ uv pip install --python .venv-vggt torch torchvision numpy==1.26.1 huggingface_h
 | Brush 安卓库 | ✅ | libbrush_app.so 199MB（arm64-v8a） |
 | APK | ✅ | 72MB app-debug.apk，GT Pro 实装可跑 |
 
-## 本机已跑通的绝对路径（新机器按此对应）
+## 当前机器环境（2026-09-04 迁移后）
 
-- Brush 仓库（含补丁）：`../brush`，二进制 `../brush/target/release/brush-cli`
-- TripoSR（含补丁）：`../poc/TripoSR`，venv：`../poc/tsr-venv`
-- VGGT：`../poc/vggt`，venv：`../poc/vggt-venv`（权重缓存 ~5GB 在 ~/.cache/huggingface）
-- Open3D venv：`../poc/.venv`
-- 真机数据：`../poc/phone_proscan/`（真机 7 帧+产物）
-- 桌面测试集：`../poc/dozer_run/`（dozer 96 帧）
+项目已整体迁移到**备份盘**（主盘腾出 ~21G）：
 
-新机器建议保持同样相对布局，或改 `pipeline/pro_scan.py::find_brush()/find_venv()` 的探测路径（也支持环境变量 `SCANFORGE_BRUSH` / `SCANFORGE_PYTHON`）。
+| 项 | 路径 |
+|---|---|
+| 项目根 | `/Volumes/备份/mac 项目/3D扫描` |
+| Brush（含补丁） | `<根>/brush`，二进制 `<根>/brush/target/release/brush-cli` |
+| TripoSR | `<根>/poc/TripoSR`，venv `<根>/poc/tsr-venv` |
+| VGGT | `<根>/poc/vggt`，venv `<根>/poc/vggt-venv` |
+| Open3D venv | `<根>/poc/.venv` |
+| 真机数据 | `<根>/poc/phone_proscan/` |
+| 桌面测试集 | `<根>/poc/dozer_run/` |
+| **安卓模拟器 SDK** | `/Volumes/备份/android-sdk`（emulator+system-image+platform-tools，约 2.8G） |
+| **AVD** | `/Volumes/备份/avd/scanforge_pixel`（Android 35, arm64） |
+
+**模拟器使用**（全部数据在备份盘，主盘零占用）：
+```bash
+export ANDROID_SDK_ROOT="/Volumes/备份/android-sdk"
+export ANDROID_AVD_HOME="/Volumes/备份/avd"
+nohup "$ANDROID_SDK_ROOT/emulator/emulator" -avd scanforge_pixel   -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot > /tmp/emu.log 2>&1 &
+"$ANDROID_SDK_ROOT/platform-tools/adb" install -r <apk>
+```
+注意：⚠️ AVD 名称不能放在含空格的路径下（emulator 解析空格会挂）；SDK 与 AVD 已放在无空格路径。
+
+**模拟器 vs 真机差异（真机踩过的坑在模拟器上表现不同）**：
+- 模拟器无头模式（swiftshader 软渲染）下 `TextureView.getBitmap()` 只在预览开始时有帧，之后预览流不再刷新 → 自动/手动拍只有第 1 帧能落盘。**采集功能以真机为准**（真机 7 帧链路已验证）；模拟器适合：启动/导航/崩溃/权限/传感器/覆盖率 UI 回归。
+- 模拟器相机需先授权：`adb shell pm grant com.scanforge.app android.permission.CAMERA`
+
+新机器保持同样相对布局即可（`pipeline/pro_scan.py::find_brush()/find_venv()` 也支持环境变量 `SCANFORGE_BRUSH` / `SCANFORGE_PYTHON`）。
 
 ## 我们踩过的坑（重要，勿重复踩）
 
